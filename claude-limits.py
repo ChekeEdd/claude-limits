@@ -458,7 +458,8 @@ def _clock(epoch):
 
 
 def _burn_seg(ratio, burn, width):
-    """🔥 burn-bar: fill & color show pace vs the rate that's sustainable to reset."""
+    """🔥 burn-bar: fill & color show pace vs the rate that's sustainable to reset.
+    Both numbers are trailing averages, not live flow — the label says so."""
     if ratio is None:
         col, fill, tail = GREY, 0.0, ""
     else:
@@ -471,14 +472,14 @@ def _burn_seg(ratio, burn, width):
             col = YELLOW
         else:
             col = GREEN
-        tail = f" {col}{ratio:.1f}×{RESET}"
+        tail = f" {col}{ratio:.1f}× pace{RESET}"
     n = int(round(fill * width))
     bar = (
         f"{DIM}[{RESET}{col}{FILLED * n}{RESET}"
         f"{GREY}{EMPTY * (width - n)}{RESET}{DIM}]{RESET}"
     )
     burn_txt = f" {ORANGE}{_human_burn(burn)}{RESET}" if burn > 0 else ""
-    return f"🔥 {bar}{burn_txt}{tail}"
+    return f"🔥 {DIM}burn 30m{RESET} {bar}{burn_txt}{tail}"
 
 
 def render_dashboard(data, history=None):

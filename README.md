@@ -123,7 +123,7 @@ script's own default is `full`):
 │ ✦ Opus 4.8  ·  ctx 34%  ·  💰 $4.10                          │
 │ 📊 5h [██████████░░░░░░░░░░░░░░░░░░] 28.0%  ⟳ 2h00m           │
 │ 📅 7d [████░░░░░░░░░░░░░░░░░░░░░░░░] 12.0%  ⟳ 4d15h           │
-│ 🏁 limit ~17:24 (1h30m)  ·  🔥 [█████████████████] 2.7k/m 1.3× │
+│ 🏁 limit ~17:24 (1h30m)  ·  🔥 burn 30m [█████████████] 2.7k/m 1.3× pace │
 ╰──────────────────────────────────────────────────────────────╯
 ```
 
@@ -139,9 +139,13 @@ tick) / `48` (slower, smoother).
 - **🏁 Predicted End** — when the 5‑hour window hits 100%, projected from the *real*
   rate at which the % is climbing. Shows `5h safe ✓ resets first` when you'll reset
   before running out, or `5h … gathering pace` until it has enough samples.
-- **🔥 burn-bar** — pace vs. what's *sustainable* until reset. `1.3×` (red) = burning
-  faster than you can afford this window; `0.2×` (green) = comfortable. The number is
-  effective tokens/min from the current session.
+- **🔥 burn 30m** — pace vs. what's *sustainable* until reset. `1.3× pace` (red) =
+  burning faster than you can afford this window; `0.2×` (green) = comfortable. The
+  number is effective tokens/min from the current session. Both are **trailing
+  averages** (burn: last 30 min, pace: last 20 min of the real %), not live flow —
+  after you stop, they decay gradually as old activity ages out of the window (so a
+  big number right after a heavy session doesn't mean something is still consuming
+  tokens).
 - **⚠ ctx 88% → /compact** — the `ctx` segment turns red **and a macOS popup fires**
   when the context window fills up (see *Context-full popup* below).
 
