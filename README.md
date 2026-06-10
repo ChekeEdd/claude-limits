@@ -214,10 +214,12 @@ The status line fires **macOS notifications** (debounced, via
 Each alarm warns once when it crosses, again if it climbs further (+7 ctx / +4 limit),
 or after a 10‑min cooldown if it has kept growing, and re-arms once the value stays
 below the threshold for a minute. Limit data whose `resets_at` is already in the past
-is ignored (an idle session keeps reporting the *previous* window after a reset), and
-a hard 2‑min floor between popups per alarm stops any flapping value from storming —
-so the moment the 5h window flips over can't spam notifications. The first time one
-fires, macOS may ask to allow notifications for your terminal app (Ghostty) — allow it.
+is treated as expired (an idle session keeps reporting the *previous* window after a
+reset): the status line renders that window as **0%** until the next API response
+brings fresh numbers, popups ignore it, and a hard 2‑min floor between popups per
+alarm stops any flapping value from storming — so the moment the 5h window flips over
+can't spam notifications or freeze the bar at the old %. The first time one fires,
+macOS may ask to allow notifications for your terminal app (Ghostty) — allow it.
 
 Turn all popups off with `CLAUDE_LIMITS_NOTIFY=0`. Tune thresholds, e.g.
 `CLAUDE_LIMITS_CTX_WARN=70 CLAUDE_LIMITS_LIMIT_WARN=85`.

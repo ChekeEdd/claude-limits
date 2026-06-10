@@ -853,6 +853,29 @@ def _f(x):
         return None
 
 
+def _expire_stale_windows(data, now=None):
+    """
+    Claude Code hands the status line the rate_limits captured at the session's
+    LAST API response. A session left idle across a window reset keeps reporting
+    the previous window — e.g. "16% ⟳ now" forever. A resets_at in the past
+    means that window is over: the fresh window starts at 0% and its reset time
+    is unknown until the next response, so rewrite the window accordingly
+    (mutates `data` in place, before caching/notifying/rendering).
+    """
+    rate = data.get("rate_limits")
+    if not isinstance(rate, dict):
+        return
+    if now is None:
+        now = time.time()
+    for key in ("five_hour", "seven_day"):
+        win = rate.get(key)
+        if not isinstance(win, dict):
+            continue
+        resets_at = _f(win.get("resets_at"))
+        if resets_at and resets_at <= now and _f(win.get("used_percentage")) is not None:
+            rate[key] = {"used_percentage": 0.0}
+
+
 def maybe_notify(data):
     """Fire debounced macOS popups for a full context window and for near-limit
     5h / 7d usage. The read-decide-write of the shared debounce state runs under a
@@ -961,6 +984,11 @@ def main():
         data = {}
     if not isinstance(data, dict):  # non-object JSON (null, list, scalar)
         data = {}
+
+    try:
+        _expire_stale_windows(data)
+    except Exception:
+        pass
 
     history = []
     try:
