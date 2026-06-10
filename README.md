@@ -40,16 +40,23 @@ calls.
 
 ### Run it
 
-In a **separate terminal** (next to your Claude Code window):
+Clone the repo wherever you like (the examples below use `~/claude-limits` —
+adjust the path if you cloned elsewhere):
 
 ```bash
-python3 /Users/eduard/Documents/Projects/claudeLimits/claude-monitor.py
+git clone https://github.com/ChekeEdd/claude-limits.git ~/claude-limits
+```
+
+Then, in a **separate terminal** (next to your Claude Code window):
+
+```bash
+python3 ~/claude-limits/claude-monitor.py
 ```
 
 It redraws every second until you press **Ctrl+C**. A handy shell alias:
 
 ```bash
-echo "alias climits='python3 /Users/eduard/Documents/Projects/claudeLimits/claude-monitor.py'" >> ~/.zshrc
+echo "alias climits='python3 ~/claude-limits/claude-monitor.py'" >> ~/.zshrc
 ```
 
 ### What each field means
@@ -152,15 +159,15 @@ current session transcript for the burn rate and auto-sizes its bars to the term
 via `COLUMNS` (Claude Code v2.1.153+); the **`full`** one-liner uses a fixed
 `CLAUDE_LIMITS_BAR_WIDTH`.
 
-### Install (already wired for you)
+### Install
 
-`~/.claude/settings.json`:
+Add to `~/.claude/settings.json` (point the path at your clone):
 
 ```json
 {
   "statusLine": {
     "type": "command",
-    "command": "CLAUDE_LIMITS_STYLE=dashboard python3 /Users/eduard/Documents/Projects/claudeLimits/claude-limits.py",
+    "command": "CLAUDE_LIMITS_STYLE=dashboard python3 ~/claude-limits/claude-limits.py",
     "refreshInterval": 1,
     "padding": 0
   }
