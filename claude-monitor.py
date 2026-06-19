@@ -367,7 +367,10 @@ def predict_5h(history, current_pct, reset_at, now, window=1200):
 
 
 def read_cache(max_age=900):
-    """Real 5h/7d limits cached by claude-limits.py, if fresh (<15 min)."""
+    """Real 5h/7d limits cached by claude-limits.py, if fresh (<15 min). The status
+    line now reconciles all sessions into one freshest value per window before
+    caching, so this is the account-wide number every terminal shows — not whichever
+    session happened to write last."""
     try:
         with open(CACHE_FILE) as fh:
             data = json.load(fh)

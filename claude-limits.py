@@ -707,47 +707,60 @@ def write_cache(data):
     keep a short rolling history of the 5h % so we can project a "predicted end".
 
     Claude Code only hands rate_limits to the status line (on stdin), so this is
-    the one place that sees the authoritative numbers. We mirror them to a small
-    cache file (atomic write) that claude-monitor.py picks up. Returns the updated
-    history list (newest last) so the renderer can compute velocity without a
-    second read.
+    the one place that sees the authoritative numbers. We reconcile this session's
+    snapshot with the shared cache (freshest value per window — see _merge_window)
+    so every terminal converges on the same %, then mirror the merged windows to a
+    small cache file (atomic write) that claude-monitor.py picks up. Returns
+    (history, merged_five, merged_seven): the rolling 5h-% history (newest last) so
+    the renderer can compute velocity without a second read, and the reconciled
+    windows for the caller to overlay onto the display.
     """
     rate = data.get("rate_limits") or {}
     if not (rate.get("five_hour") or rate.get("seven_day")):
-        return []
+        return [], None, None
 
     now = int(time.time())
-    five = rate.get("five_hour") or {}
-    five_pct = _f(five.get("used_percentage"))
 
-    # Read-modify-write under a lock so concurrent sessions don't drop each
-    # other's history samples (last-writer-wins would otherwise lose data).
+    # Read-modify-write under a lock so concurrent sessions don't drop each other's
+    # history samples and so the merge sees a consistent on-disk snapshot.
     with _file_lock(CACHE_PATH):
         existing = _read_json(CACHE_PATH)
+
+        # Reconcile each global window with the cache so a stale idle snapshot can't
+        # clobber a fresher one (or vice-versa) — all terminals show one value.
+        merged_five = _merge_window(rate.get("five_hour"), existing.get("five_hour"), now)
+        merged_seven = _merge_window(rate.get("seven_day"), existing.get("seven_day"), now)
+
         history = [
             h for h in (existing.get("history") or [])
             if isinstance(h, dict) and isinstance(h.get("t"), (int, float))
         ]
-        # Sample the 5h % at most once per HISTORY_INTERVAL so a 40-min window
-        # holds enough points for a stable velocity without churning each render.
+        # Sample the reconciled 5h % at most once per HISTORY_INTERVAL — but only
+        # when it's a LIVE window. Gating on LIVE keeps a stale/expired value from
+        # being timestamped into the new window and poisoning the velocity estimate.
         last_t = history[-1].get("t", 0) if history else 0
-        if five_pct is not None and (now - last_t) >= HISTORY_INTERVAL:
-            history.append({"t": now, "h5": five_pct})
+        live5 = merged_five if (isinstance(merged_five, dict)
+                                and (_f(merged_five.get("resets_at")) or 0) > now) else None
+        m5 = _f((live5 or {}).get("used_percentage"))
+        if m5 is not None and (now - last_t) >= HISTORY_INTERVAL:
+            history.append({"t": now, "h5": m5})
         history = [h for h in history if now - h.get("t", 0) <= 2400][-300:]
 
         # Skip the disk write when nothing material changed (idle renders), so the
-        # very-frequent status-line path isn't rewriting the file every tick.
-        core = (rate.get("five_hour"), rate.get("seven_day"), history)
+        # very-frequent status-line path isn't rewriting the file every tick. The
+        # merge returns the cached object unchanged on an idle re-render, so the
+        # comparison against the on-disk windows is a true no-op then.
+        core = (merged_five, merged_seven, history)
         old_core = (existing.get("five_hour"), existing.get("seven_day"), existing.get("history"))
         if core != old_core:
             _atomic_write(CACHE_PATH, {
                 "written_at": now,
-                "five_hour": rate.get("five_hour"),
-                "seven_day": rate.get("seven_day"),
+                "five_hour": merged_five,
+                "seven_day": merged_seven,
                 "model": (data.get("model") or {}).get("display_name"),
                 "history": history,
             })
-    return history
+    return history, merged_five, merged_seven
 
 
 def predict_5h(history, current_pct, reset_at, now, window=1200):
@@ -854,6 +867,81 @@ def _f(x):
         return None
 
 
+# ──────────────────────────────────────────────────────────────────────────
+# Cross-session reconciliation
+#
+# Claude Code hands each session the rate_limits captured at THAT session's last
+# API response — a per-session snapshot of an account-WIDE counter. Two terminals
+# whose last responses landed at different moments therefore hold different 5h/7d
+# %s for the same global window, so rendering each session's own snapshot made
+# concurrent terminals disagree. These helpers merge a session's snapshot with the
+# shared cache so every terminal converges on the single freshest value per window.
+# ──────────────────────────────────────────────────────────────────────────
+
+# Quantize resets_at into coarse buckets. A window's reset instant is fixed, so two
+# snapshots of the same window share a bucket (absorbing any sub-bucket server/clock
+# jitter), while a real window flip (5h / 7d away) lands in another bucket and is
+# recognised as a newer generation. 30 min sits well below the 5h gap between
+# adjacent windows and well above any plausible per-response timestamp jitter.
+GEN_BUCKET = 1800
+
+
+def _decay_if_expired(win, now):
+    """A window whose resets_at has already passed is OVER: its % describes the
+    previous window and must never pin the display. Collapse it to the same
+    'warming' form _expire_stale_windows produces, so a flipped cache entry decays
+    to 0% rather than freezing at its pre-reset peak."""
+    if not isinstance(win, dict):
+        return win
+    r = _f(win.get("resets_at"))
+    if r is not None and r <= now:
+        return {"used_percentage": 0.0, "resets_at": None}
+    return win
+
+
+def freshness_key(win, now):
+    """Total order over two snapshots of ONE global window; higher == more current:
+        (rank, generation, used_percentage)
+    rank 1 = LIVE (resets_at strictly in the future, a real current-window reading);
+    rank 0 = warming/unknown (no resets_at). A LIVE snapshot always beats a non-live
+    one. Within the same generation the higher % wins — the account-wide counter only
+    grows within a fixed window, so the larger reading is the later one, and picking
+    it (not "whoever wrote last") is what stops the cross-session flap. Never raises;
+    returns the lowest possible key for any malformed input."""
+    if not isinstance(win, dict):
+        return (-1.0, float("-inf"), float("-inf"))
+    pct = _f(win.get("used_percentage"))
+    if pct is None:
+        return (-1.0, float("-inf"), float("-inf"))
+    r = _f(win.get("resets_at"))
+    live = r is not None and r > now
+    rank = 1.0 if live else 0.0
+    gen = (r // GEN_BUCKET) if live else float("-inf")
+    return (rank, gen, pct)
+
+
+def _merge_window(incoming, existing, now):
+    """Pick the freshest of this session's snapshot vs the cached one, for a single
+    global window. Expired windows on either side decay to 'warming' first, so a
+    stale pre-reset value can never outrank a freshly-reset one. Same policy for 5h
+    and 7d: both are fixed windows whose counter only climbs until reset, so the
+    higher reading wins (max never flaps and errs conservative-high on a limit). Pure
+    and never raises; returns a dict, or None when neither side is usable."""
+    incoming = _decay_if_expired(incoming, now)
+    existing = _decay_if_expired(existing, now)
+    if not isinstance(incoming, dict):
+        return existing if isinstance(existing, dict) else None
+    if not isinstance(existing, dict):
+        return incoming
+    ki = freshness_key(incoming, now)
+    ke = freshness_key(existing, now)
+    if ki[0] == ke[0] and ki[1] == ke[1]:
+        # Same window (or both warming): keep the higher %, and on an exact tie keep
+        # the cached object so an idle re-render stays a no-op (skip-write below).
+        return incoming if ki[2] > ke[2] else existing
+    return incoming if ki > ke else existing
+
+
 def _expire_stale_windows(data, now=None):
     """
     Claude Code hands the status line the rate_limits captured at the session's
@@ -862,6 +950,14 @@ def _expire_stale_windows(data, now=None):
     means that window is over: the fresh window starts at 0% and its reset time
     is unknown until the next response, so rewrite the window accordingly
     (mutates `data` in place, before caching/notifying/rendering).
+
+    Called twice per render: first on this session's own stdin snapshot (so a
+    stale window can't feed the cross-session merge), then again on the merged
+    windows overlaid in main() — the merge can hand back a past-reset value when
+    every session is idle across a reset, and the render path has no past-reset
+    guard of its own, so this is what keeps the display (and the monitor) on a
+    clean 0% instead of a stale "95% ⟳ now". resets_at:None marks the rewritten
+    window as 'warming' so freshness_key ranks it below any LIVE sibling.
     """
     rate = data.get("rate_limits")
     if not isinstance(rate, dict):
@@ -874,7 +970,7 @@ def _expire_stale_windows(data, now=None):
             continue
         resets_at = _f(win.get("resets_at"))
         if resets_at and resets_at <= now and _f(win.get("used_percentage")) is not None:
-            rate[key] = {"used_percentage": 0.0}
+            rate[key] = {"used_percentage": 0.0, "resets_at": None}
 
 
 def maybe_notify(data):
@@ -991,11 +1087,28 @@ def main():
     except Exception:
         pass
 
-    history = []
+    history, merged_five, merged_seven = [], None, None
     try:
-        history = write_cache(data)
+        history, merged_five, merged_seven = write_cache(data)
     except Exception:
-        history = []
+        history, merged_five, merged_seven = [], None, None
+
+    # Overlay the cross-session reconciled windows so the display — and the notify
+    # below — act on the account-wide freshest value, not this terminal's own stale
+    # snapshot. Only the two global windows are overlaid; per-session fields (model,
+    # context, cost, burn) stay local. Re-expire afterward: the merge can still hand
+    # back a past-reset value when every session is idle across a reset, and the
+    # render path has no past-reset guard of its own.
+    try:
+        rl = data.get("rate_limits")
+        if isinstance(rl, dict):
+            if merged_five is not None:
+                rl["five_hour"] = merged_five
+            if merged_seven is not None:
+                rl["seven_day"] = merged_seven
+            _expire_stale_windows(data)
+    except Exception:
+        pass
 
     try:
         maybe_notify(data)
